@@ -38,12 +38,15 @@ Key features at a glance:
 ## Credits
 
 Author: [gil](https://github.com/condegil) — 2026  
-Version: 3.1.0
+Version: 3.2.0
 
 ## Changelog
 
 <details>
 <summary>Versions</summary>
+
+**3.2.0**
+- Fixed: swiping to scroll over the temperature dial or the fan bars no longer changes them. On a touchscreen, drag the dial by its handle or tap the ring; the fan bars follow a sideways drag or a tap. Mouse use is unchanged.
 
 **3.1.0**
 - Readings open their history: tap (or Enter/Space) any read-only value to open Home Assistant's more-info dialog for the entity behind it. Covers the outside / inside / humidity / power tiles (the Humidity tile uses the new auto-derived `indoor_humidity` sensor when it exists), the room temperature under the dial and on the off screen, the fan-speed %, the actual louver angles, the running timer, the fresh-air speed and every Diagnostics row. Controls keep their normal behaviour.
