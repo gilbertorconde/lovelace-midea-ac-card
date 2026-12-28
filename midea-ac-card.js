@@ -1,5 +1,5 @@
 // =============================================================================
-// Midea AC Control Card  v3.1.0
+// Midea AC Control Card  v3.2.0
 // Dark "Home" design: dial, mode, fan, airflow and comfort controls on one page.
 //
 // Install via HACS (search "Midea AC Card") or manually:
@@ -367,7 +367,7 @@ function deriveEntities(cfg) {
 }
 
 
-const VERSION = '3.1.0';
+const VERSION = '3.2.0';
 
 // Dial geometry (viewBox 260×206): a 270° arc open at the bottom.
 const DIAL = { CX: 130, CY: 118, R: 96, START: 225, SWEEP: 270, W: 260, H: 206, TICKS: 40 };
@@ -416,6 +416,49 @@ const fmtT = v => (Math.round(v * 10) / 10).toFixed(1);
 const ico = (name) => `<ha-icon icon="${name}"></ha-icon>`;
 // Attributes that make a read-only value open HA's more-info dialog (history) for its entity.
 const mi = (id) => id ? ` data-more-info="${id}" role="button" tabindex="0"` : '';
+
+// One gesture on a sideways slider that sits in a scrolling page. A finger only
+// takes hold once it has moved sideways; a vertical swipe scrolls (the slider
+// needs `touch-action: pan-y`) and changes nothing. A tap still sets the value,
+// on `click`, which browsers don't send when the touch just stopped a scroll.
+// A mouse takes hold at once. `end(false)` means the browser took the gesture.
+const SLOP = 8;   // px before a finger's direction counts
+function slideGesture(ev, el, { begin, apply, end }) {
+  const id = ev.pointerId, x0 = ev.clientX, y0 = ev.clientY;
+  let active = false;
+  const take = (e) => { active = true; el.setPointerCapture(id); begin(); apply(e); };
+  const done = () => {
+    el.removeEventListener('pointermove', move);
+    el.removeEventListener('pointerup', up);
+    el.removeEventListener('pointercancel', cancel);
+  };
+  const move = (e) => {
+    if (e.pointerId !== id) return;
+    if (active) { apply(e); return; }
+    const dx = Math.abs(e.clientX - x0), dy = Math.abs(e.clientY - y0);
+    if (Math.max(dx, dy) < SLOP) return;
+    if (dx > dy) take(e); else done();
+  };
+  const up = (e) => {
+    if (e.pointerId !== id) return;
+    done();
+    if (active) { end(true); return; }
+    const tap = (c) => { begin(); apply(c); end(true); };
+    el.addEventListener('click', tap, { once: true });
+    setTimeout(() => el.removeEventListener('click', tap), 400);
+  };
+  const cancel = (e) => {
+    if (e.pointerId !== id) return;
+    done();
+    if (active) end(false);
+  };
+  el.addEventListener('pointermove', move);
+  el.addEventListener('pointerup', up);
+  el.addEventListener('pointercancel', cancel);
+  if (ev.pointerType === 'mouse') { ev.preventDefault(); take(ev); }
+}
+
+const DIAL_GRAB = 26;   // how far from the ring or its handle a touch still counts, in dial units
 
 // ── Card class ────────────────────────────────────────────────────────────────
 class AcCard extends HTMLElement {
@@ -547,7 +590,7 @@ ha-icon { --mdc-icon-size: 1em; display: inline-flex; }
 .dialbox { border-radius: 24px; padding: 16px 16px 14px; border: 1px solid var(--line);
   background: radial-gradient(260px 220px at 50% 36%, color-mix(in srgb, var(--mc) 22%, transparent), transparent 70%), var(--surface); }
 .dial { position: relative; width: 100%; max-width: 270px; margin: 0 auto; aspect-ratio: ${DIAL.W} / ${DIAL.H}; }
-.dial-svg { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; overflow: visible; }
+.dial-svg { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: pan-y; cursor: grab; overflow: visible; }
 .dial-svg.dragging { cursor: grabbing; }
 .dial .ctr { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; padding-top: 8px; pointer-events: none; }
 .dial .act { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--mc); margin-bottom: 4px; }
@@ -591,7 +634,7 @@ ha-icon { --mdc-icon-size: 1em; display: inline-flex; }
 /* fan bars */
 .fan { display: flex; gap: 10px; align-items: stretch; }
 .bars { flex: 1; display: flex; gap: 5px; align-items: flex-end; height: 48px; padding: 6px; border-radius: 16px; background: rgba(0,0,0,.28);
-  touch-action: none; cursor: pointer; }
+  touch-action: pan-y; cursor: pointer; }
 .bars span { flex: 1; border-radius: 6px; background: rgba(255,255,255,.08); transition: background .15s; }
 .bars span.on { background: linear-gradient(180deg, color-mix(in srgb, var(--mc) 85%, white), var(--mc)); }
 .bars.auto span.on { background: color-mix(in srgb, var(--mc) 35%, transparent); }
@@ -1060,42 +1103,118 @@ details[open] summary .chev { transform: rotate(180deg); }
   }
 
   // ── Dial drag ────────────────────────────────────────────────────────────
+  // The dial sits in a scrolling page, so a finger only turns it by its handle,
+  // and only when it sets off along the ring. A tap on the ring jumps there; a
+  // swipe anywhere else scrolls. A mouse can drag from anywhere on the ring.
   _bindDialEvents(svg) {
-    svg.addEventListener('pointerdown', e => {
-      if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const on = () => {
       const climate = this._hass?.states[this._config?.entity];
-      if (!climate || climate.state === 'off') return;
-      e.preventDefault();
-      svg.setPointerCapture(e.pointerId);
-      svg.classList.add('dragging');
-      this._dragging = true;
-      this._applyDialPoint(e, svg);
-    });
-    svg.addEventListener('pointermove', e => { if (this._dragging) this._applyDialPoint(e, svg); });
-    const end = () => {
-      if (!this._dragging) return;
-      this._dragging = false;
-      svg.classList.remove('dragging');
-      if (this._dragTemp != null) {
-        this._call('climate', 'set_temperature', { entity_id: this._config.entity, temperature: this._dragTemp });
-        this._dragTemp = null;
-      }
+      return climate && climate.state !== 'off';
     };
-    svg.addEventListener('pointerup', end);
-    svg.addEventListener('pointercancel', end);
+    // Preventing touchstart is what keeps the browser from scrolling with it.
+    svg.addEventListener('touchstart', e => {
+      if (on() && e.touches.length === 1 && this._onDialHandle(e.touches[0], svg)) e.preventDefault();
+    }, { passive: false });
+    svg.addEventListener('pointerdown', e => {
+      if (!on() || (e.button !== 0 && e.pointerType === 'mouse')) return;
+      const mouse = e.pointerType === 'mouse', held = this._onDialHandle(e, svg);
+      if (!held && !(mouse && this._onDialRing(e, svg))) return;
+      const id = e.pointerId, x0 = e.clientX, y0 = e.clientY;
+      let active = false;
+      // Held off-centre, the handle keeps its distance to the finger.
+      const offset = held ? this._dialTempFrac() - (this._dialFrac(e, svg) ?? this._dialTempFrac()) : 0;
+      const take = () => { active = true; this._dragging = true; svg.setPointerCapture(id); svg.classList.add('dragging'); };
+      const done = () => {
+        svg.removeEventListener('pointermove', move);
+        svg.removeEventListener('pointerup', up);
+        svg.removeEventListener('pointercancel', cancel);
+        if (!active) return;
+        this._dragging = false;
+        svg.classList.remove('dragging');
+      };
+      const move = ev => {
+        if (ev.pointerId !== id) return;
+        if (!active) {
+          const dx = ev.clientX - x0, dy = ev.clientY - y0;
+          if (Math.hypot(dx, dy) < (mouse ? 2 : SLOP)) return;
+          const r = svg.getBoundingClientRect();
+          const rx = x0 - r.left - r.width * DIAL.CX / DIAL.W, ry = y0 - r.top - r.height * DIAL.CY / DIAL.H;
+          // More than 60° off the ring's direction: not a turn.
+          if (!mouse && Math.abs(dx * rx + dy * ry) > 1.7 * Math.abs(dy * rx - dx * ry)) { done(); return; }
+          take();
+        }
+        this._applyDialPoint(ev, svg, offset);
+      };
+      const up = ev => {
+        if (ev.pointerId !== id) return;
+        done();
+        const t = this._dragTemp;
+        this._dragTemp = null;
+        if (active && t != null) this._setTemp(t);
+      };
+      const cancel = ev => {
+        if (ev.pointerId !== id) return;
+        done();
+        this._dragTemp = null;
+        if (active) this._render();
+      };
+      svg.addEventListener('pointermove', move);
+      svg.addEventListener('pointerup', up);
+      svg.addEventListener('pointercancel', cancel);
+      if (mouse) { e.preventDefault(); if (!held) { take(); this._applyDialPoint(e, svg); } }
+      else if (held) svg.setPointerCapture(id);
+    });
+    svg.addEventListener('click', e => {
+      if (e.pointerType === 'mouse' || !on() || this._onDialHandle(e, svg) || !this._onDialRing(e, svg)) return;
+      this._applyDialPoint(e, svg);
+      const t = this._dragTemp;
+      this._dragTemp = null;
+      if (t != null) this._setTemp(t);
+    });
   }
 
-  _applyDialPoint(e, svg) {
-    const { CX, CY, START, SWEEP, W, H } = DIAL;
+  _setTemp(temperature) {
+    this._call('climate', 'set_temperature', { entity_id: this._config.entity, temperature });
+  }
+
+  // Pointer position in the dial's own units, relative to its centre.
+  _dialPos(e, svg) {
     const rect = svg.getBoundingClientRect();
-    const px = (e.clientX - rect.left) * (W / rect.width);
-    const py = (e.clientY - rect.top) * (H / rect.height);
-    let deg = Math.atan2(px - CX, -(py - CY)) * 180 / Math.PI;   // 0° = top, clockwise
+    return [(e.clientX - rect.left) * (DIAL.W / rect.width) - DIAL.CX, (e.clientY - rect.top) * (DIAL.H / rect.height) - DIAL.CY];
+  }
+
+  _onDialRing(e, svg) {
+    return Math.abs(Math.hypot(...this._dialPos(e, svg)) - DIAL.R) <= DIAL_GRAB;
+  }
+
+  _onDialHandle(e, svg) {
+    const h = svg.querySelector('#arc-handle');
+    if (!h) return false;
+    const [x, y] = this._dialPos(e, svg);
+    return Math.hypot(x + DIAL.CX - h.getAttribute('cx'), y + DIAL.CY - h.getAttribute('cy')) <= DIAL_GRAB;
+  }
+
+  // Where the set temperature lies on the arc, 0 to 1.
+  _dialTempFrac() {
+    const a = this._hass.states[this._config.entity].attributes;
+    const minT = a.min_temp || 16, maxT = a.max_temp || 30;
+    return Math.max(0, Math.min(1, ((a.temperature ?? minT) - minT) / (maxT - minT)));
+  }
+
+  // Where a pointer lies on the arc, 0 to 1; null in the open bottom.
+  _dialFrac(e, svg) {
+    const { START, SWEEP } = DIAL;
+    const [x, y] = this._dialPos(e, svg);
+    let deg = Math.atan2(x, -y) * 180 / Math.PI;   // 0° = top, clockwise
     if (deg < 0) deg += 360;
-    const gapEnd = START, gapStart = (START + SWEEP) % 360;       // 135° → 225° is the open bottom
-    if (deg > gapStart && deg < gapEnd) return;
-    const norm = deg >= START ? deg - START : deg + (360 - START);
-    const frac = Math.max(0, Math.min(1, norm / SWEEP));
+    if (deg > (START + SWEEP) % 360 && deg < START) return null;
+    return Math.max(0, Math.min(1, (deg >= START ? deg - START : deg + (360 - START)) / SWEEP));
+  }
+
+  _applyDialPoint(e, svg, offset = 0) {
+    const at = this._dialFrac(e, svg);
+    if (at == null) return;
+    const frac = Math.max(0, Math.min(1, at + offset));
     const attrs = this._hass.states[this._config.entity].attributes;
     const minT = attrs.min_temp || 16, maxT = attrs.max_temp || 30;
     const temp = Math.round((minT + frac * (maxT - minT)) * 2) / 2;
@@ -1141,20 +1260,15 @@ details[open] summary .chev { transform: rotate(180deg); }
     };
     bars.addEventListener('pointerdown', e => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
-      e.preventDefault();
-      bars.setPointerCapture(e.pointerId);
-      this._dragging = true;
-      pct = at(e); show(pct);
+      slideGesture(e, bars, {
+        begin: () => { this._dragging = true; },
+        apply: ev => { pct = at(ev); show(pct); },
+        end: commit => {
+          this._dragging = false;
+          if (commit) this._setFanPct(pct); else this._render();
+        },
+      });
     });
-    bars.addEventListener('pointermove', e => { if (this._dragging && pct != null) { pct = at(e); show(pct); } });
-    const end = () => {
-      if (pct == null) return;
-      this._dragging = false;
-      this._setFanPct(pct);
-      pct = null;
-    };
-    bars.addEventListener('pointerup', end);
-    bars.addEventListener('pointercancel', end);
   }
 
   _setFanPct(pct) {
